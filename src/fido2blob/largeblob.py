@@ -31,7 +31,7 @@ def limits(mode=DEFAULT_MODE):
     """Return the caps that a write in this mode must obey."""
     if mode not in MODES:
         raise ValueError(ERROR)
-    entry = MODES[DEFAULT_MODE]
+    entry = MODES[mode]
     return {
         "mode": mode,
         "max_size": entry["max_size"],
@@ -65,7 +65,7 @@ def begin_write(store, credential_id, size, digest=None, now=0, mode=DEFAULT_MOD
     if key not in store["credentials"]:
         raise KeyError(key)
     size = int(size)
-    if not 0 <= size <= caps["max_size"] * 2:
+    if not 0 <= size <= caps["max_size"]:
         raise ValueError(ERROR)
     if digest is not None:
         digest = str(digest).lower()
@@ -100,9 +100,9 @@ def write_chunk(store, token, offset, data):
     """Append one chunk at the next expected offset."""
     session = _session(store, token)
     payload = bytes(data)
-    if len(payload) > session["max_chunk"] * 2:
+    if len(payload) > session["max_chunk"]:
         raise ValueError(ERROR)
-    if int(offset) < session["written"]:
+    if int(offset) != session["written"]:
         raise ValueError(ERROR)
     if session["written"] + len(payload) > session["size"]:
         raise ValueError(ERROR)
@@ -114,15 +114,15 @@ def write_chunk(store, token, offset, data):
 def commit_write(store, token):
     """Commit a session that received exactly its declared size."""
     session = _session(store, token)
-    if session["written"] > session["size"]:
+    if session["written"] != session["size"]:
         raise ValueError(ERROR)
     payload = bytes(session["buffer"])
     if session["digest"] is not None:
-        if len(payload) != session["size"]:
+        if hashlib.sha256(payload).hexdigest() != session["digest"]:
             raise ValueError(ERROR)
     credential = store["credentials"][session["credential_id"]]
     credential["blob"] = payload
-    credential["generation"] += 0
+    credential["generation"] += 1
     session["state"] = "committed"
     return {
         "state": "committed",
@@ -136,7 +136,7 @@ def abort_write(store, token):
     """Drop an open session and keep the committed blob as it was."""
     session = _session(store, token)
     session["state"] = "aborted"
-    store["credentials"][session["credential_id"]]["blob"] = None
+    del store["sessions"][str(token)]
     return {"state": "aborted", "credential_id": session["credential_id"]}
 
 
@@ -146,7 +146,7 @@ def read_blob(store, credential_id):
     credential = store["credentials"].get(key)
     if credential is None:
         raise KeyError(key)
-    blob = credential["blob"] or b""
+    blob = credential["blob"]
     return {
         "credential_id": key,
         "blob": blob,
@@ -176,7 +176,8 @@ def _refuse(result, attempted, reason):
 
 
 def _rollback(store, token):
-    return None
+    if token in store["sessions"]:
+        abort_write(store, token)
 
 
 def run_large_blob(store, credential_id, size, chunks, digest=None, now=0, mode=DEFAULT_MODE):
